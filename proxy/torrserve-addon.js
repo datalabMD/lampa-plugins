@@ -3,7 +3,7 @@
 
     var sourceOrigin = __TORRSERVE_SOURCE_ORIGIN_JSON__;
     var ticketEndpoint = __TORRSERVE_TICKET_ENDPOINT_JSON__;
-    var playbackPrefix = ticketEndpoint.slice(0, ticketEndpoint.lastIndexOf('/') + 1) + 'play/';
+    var playbackPrefix = ticketEndpoint.slice(0, ticketEndpoint.lastIndexOf('/') + 1);
 
     function isTorrServeStream(url) {
         if (typeof url !== 'string' || url.indexOf(sourceOrigin + '/stream/') !== 0) return false;
@@ -24,7 +24,7 @@
     function validTicket(reply) {
         // The gateway enforces expiry using its own clock.
         return reply && typeof reply.url === 'string' && reply.url.indexOf(playbackPrefix) === 0 &&
-            /^[a-f0-9]{64}$/.test(reply.url.slice(playbackPrefix.length)) &&
+            /^(?:media|play)\/[a-f0-9]{64}$/.test(reply.url.slice(playbackPrefix.length)) &&
             typeof reply.expiresAt === 'number' && isFinite(reply.expiresAt) &&
             reply.expiresAt === Math.floor(reply.expiresAt) && reply.expiresAt > 0;
     }
@@ -220,7 +220,9 @@
             xhr.ontimeout = function () {
                 transportFailed('TorrServe: истекло время ожидания ссылки (2 попытки).');
             };
-            xhr.send(JSON.stringify({url: job.urls[index]}));
+            // Lampa treats /play/<word> as live MPEG-TS. Request an unambiguous
+            // media URL; older gateways may still return the supported legacy route.
+            xhr.send(JSON.stringify({url: job.urls[index], playback: 'media'}));
         }
 
         app.Player.listener.follow('create', function (event) {

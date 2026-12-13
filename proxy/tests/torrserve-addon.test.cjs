@@ -10,6 +10,7 @@ const endpoint = 'https://lampa.datalab.md/torrserve/ticket';
 const original = source + '/stream/film.mp4?link=' + 'a'.repeat(40) + '&index=1&preload';
 const second = original.replace('index=1', 'index=2');
 const gateway = 'https://lampa.datalab.md/torrserve/play/';
+const mediaGateway = 'https://lampa.datalab.md/torrserve/media/';
 const signed = gateway + 'a'.repeat(64);
 const otherSigned = gateway + 'b'.repeat(64);
 
@@ -89,7 +90,7 @@ test('native playback waits for authorization and replays the same item with cal
     assert.equal(req.url, endpoint);
     assert.equal(req.method, 'POST');
     assert.equal(req.headers.authorization, 'Basic ' + Buffer.from('lampa:000123').toString('base64'));
-    assert.deepEqual(req.body, {url: original});
+    assert.deepEqual(req.body, {url: original, playback: 'media'});
     req.reply();
     assert.equal(t.plays[0].url, signed);
     assert.equal(t.plays[0].data, data);
@@ -104,6 +105,21 @@ test('native playback waits for authorization and replays the same item with cal
     assert.equal(t.calls[1].body.url, original);
     t.calls[1].reply(otherSigned);
     assert.equal(t.plays[1].url, otherSigned);
+});
+
+test('ordinary files use the media ticket without matching Lampa raw MPEG-TS URLs', () => {
+    const t = tv();
+    const data = {url: original.replace('film.mp4', 'film.mkv')};
+    t.play(data);
+    const media = mediaGateway + 'c'.repeat(64);
+    t.calls[0].reply(media);
+    assert.deepEqual(t.errors, []);
+    assert.equal(t.calls[0].body.playback, 'media');
+    assert.equal(t.plays[0].url, media);
+    // Lampa a299315 (2026-12-13) treats any /play/<word> as live MPEG-TS.
+    const astraStreamHint = /\/play\/[\w\-]+\/?$/i;
+    assert.equal(astraStreamHint.test(new URL(t.plays[0].url).pathname), false);
+    assert.equal(data.url, original.replace('film.mp4', 'film.mkv'), 'restore the original URL for torrent stats');
 });
 
 test('foreign, prefixed-host, non-stream and normalized out-of-scope URLs never access TV credentials', () => {
@@ -151,6 +167,9 @@ test('an error, malformed expiry or off-contract playback URL never reaches the 
     for (const [url, expires, status] of [
         [signed, 0, 200], [signed, -1, 200], [signed, 1.5, 200], [signed, '123', 200], ['https://example.com/film', Date.now(), 200],
         [signed + '?x=1', Date.now(), 200], [gateway + 'short', Date.now(), 200],
+        [mediaGateway + 'short', Date.now(), 200],
+        [mediaGateway + 'c'.repeat(64) + '?x=1', Date.now(), 200],
+        [mediaGateway.replace('lampa.datalab.md', 'lampa.datalab.md.evil.test') + 'c'.repeat(64), Date.now(), 200],
         [signed, Date.now(), 401], [signed, Date.now(), 429], [signed, Date.now(), 503]
     ]) {
         const t = tv();
@@ -219,7 +238,7 @@ test('a transport failure retries that variant once without restarting playback 
             assert.equal(request.method, 'POST');
             assert.equal(request.timeout, 12000);
             assert.equal(request.headers.authorization, 'Basic ' + Buffer.from('lampa:000123').toString('base64'));
-            assert.deepEqual(request.body, {url});
+            assert.deepEqual(request.body, {url, playback: 'media'});
         }
         first.reply();
         first.onerror();
