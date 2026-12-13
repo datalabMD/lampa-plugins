@@ -257,11 +257,14 @@ export function createTorrserveGateway(env) {
           const expires = Date.now() + config.ttl * 1000;
           tickets.set(token,{path,authorization:req.headers.authorization,expires});
           trace.outcome = 'issued';
-          return res.json({url:config.publicOrigin + PREFIX + '/play/' + token,expiresAt:Math.ceil(expires/1000)});
+          // Keep cached addons compatible; updated clients avoid Lampa's
+          // /play/<word> heuristic for live MPEG-TS streams.
+          const route = body.playback === 'media' ? '/media/' : '/play/';
+          return res.json({url:config.publicOrigin + PREFIX + route + token,expiresAt:Math.ceil(expires/1000)});
         }
-        if (url.pathname.startsWith('/play/')) {
+        if (url.pathname.startsWith('/play/') || url.pathname.startsWith('/media/')) {
           if (!['GET','HEAD'].includes(req.method)) return sendError(res,405,'method_not_allowed');
-          const match = /^\/play\/([a-f0-9]{64})$/.exec(url.pathname);
+          const match = /^\/(?:play|media)\/([a-f0-9]{64})$/.exec(url.pathname);
           const token = match && !url.search ? match[1] : '';
           const ticket = tickets.get(token);
           if (!ticket) return sendError(res,401,'invalid_or_expired_ticket');
