@@ -36,7 +36,7 @@ Use origins only, without embedded credentials, paths, query strings or fragment
 
 After redeploying, `/health` reports `torrserveGateway: true`. Reload Lampa to load the addon. It exchanges Lampa's existing Basic credentials for a random ticket scoped to one torrent file, valid for up to six hours. The gateway checks those credentials again for every new GET or HEAD request; changing the TorrServe password prevents further requests using an old ticket. Keep ticket URLs private.
 
-The addon requests tickets with `playback: "media"`, producing `/torrserve/media/<ticket>` URLs. This avoids Lampa's MPEG-TS detection of `/play/<word>`, which otherwise treats ordinary MKV/AVI files as live transport streams. Requests without this opt-in retain the legacy `/torrserve/play/<ticket>` response for cached addons; both routes use the same authorization and expiry checks. Reload Lampa after updating to use the new route.
+The addon requests tickets with `playback: "media"`, producing `/torrserve/media/<ticket>` URLs. This avoids [Lampa's MPEG-TS detection of `/play/<word>`](../CHANGELOG.md#2026-12-13-torrserve-playback-after-a-lampa-player-update), which otherwise treats ordinary MKV/AVI files as live transport streams. Requests without this opt-in retain the legacy `/torrserve/play/<ticket>` response for cached addons. Both routes use the same authorization and expiry checks. Reload Lampa after updating to use the new route.
 
 Run one proxy replica: tickets and their credentials are held in process memory, with at most 1,024 active tickets. A restart clears them; reopen playback in Lampa to obtain a new ticket. Multiple replicas do not share tickets.
 
