@@ -44,7 +44,7 @@ function tv(options = {}) {
     };
     const Lampa = {
         Player: player,
-        Torserver: {url() { return options.server || source; }},
+        Torserver: {url() { return options.server || source; }, toPlayUrl(u) { return u; }},
         Platform: {is(name) { return name === 'android' && !!options.android; }},
         Storage: {
             field(k) {
@@ -87,7 +87,7 @@ function tv(options = {}) {
             .replace('__TORRSERVE_SOURCE_ORIGIN_JSON__', JSON.stringify(source));
         vm.runInNewContext(script, ctx);
     }
-    return {play: player.play, emit, calls, plays, errors, reads, timers, get back() { return back; }};
+    return {Lampa, play: player.play, emit, calls, plays, errors, reads, timers, get back() { return back; }};
 }
 
 test('native playback waits for authorization and replays the same item with callbacks and playlist intact', () => {
@@ -372,4 +372,35 @@ test('long external playlists are capped', () => {
     for (let i = 0; i < 40 && t.calls[i]; i++) t.calls[i].reply(mediaGateway + String(i % 10).repeat(64));
     assert.equal(t.calls.length, 30);
     assert.equal(t.plays.length, 1);
+});
+
+test('transcoded (gst) playback gets an HLS ticket and audio switches stay on the gateway session', () => {
+    const t = tv();
+    const hash = 'b'.repeat(40);
+    const gst = source + '/gst/' + hash + '/master.m3u8?index=2&audio=0';
+    const data = {url: gst, torrent_hash: hash};
+    t.play(data);
+    assert.equal(t.plays.length, 0);
+    assert.deepEqual(t.calls[0].body, {url: gst, playback: 'media'});
+    const token = 'e'.repeat(64);
+    const hls = mediaGateway.replace(/media\/$/, 'gst/') + token + '/master.m3u8?index=2&audio=0';
+    t.calls[0].reply(hls);
+    assert.equal(t.plays[0].url, hls);
+    assert.equal(data.url, gst, 'restored for Lampa after start');
+    // Lampa's gst audio switch: PlayerVideo.url(Torserver.toPlayUrl(withAudio(data.url, 1)))
+    assert.equal(t.Lampa.Torserver.toPlayUrl(gst.replace('audio=0', 'audio=1')),
+        mediaGateway.replace(/media\/$/, 'gst/') + token + '/master.m3u8?index=2&audio=1');
+    assert.equal(t.Lampa.Torserver.toPlayUrl(source + '/gst/' + 'c'.repeat(40) + '/master.m3u8?index=1'),
+        source + '/gst/' + 'c'.repeat(40) + '/master.m3u8?index=1', 'another torrent is untouched');
+    t.emit('destroy');
+    assert.equal(t.Lampa.Torserver.toPlayUrl(gst), gst, 'no session after the player closes');
+});
+
+test('a gateway reply that is not a ticket for this gateway is rejected', () => {
+    const t = tv();
+    const gst = source + '/gst/' + 'b'.repeat(40) + '/master.m3u8?index=2&audio=0';
+    t.play({url: gst, torrent_hash: 'b'.repeat(40)});
+    t.calls[0].reply('https://evil.test/torrserve/gst/' + 'e'.repeat(64) + '/master.m3u8?index=2');
+    assert.equal(t.plays.length, 0);
+    assert.equal(t.errors.length, 1);
 });

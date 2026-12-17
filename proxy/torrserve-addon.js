@@ -23,10 +23,36 @@
         }
     }
 
+    // TorrServer -gst builds: Lampa plays <server>/gst/<hash>/master.m3u8?index=N&audio=M
+    // (HLS with the audio transcoded to AAC) when "Транскодирование" is enabled.
+    var GST = /^\/gst\/([a-f0-9]{40})\/master\.m3u8$/i;
+
+    function parse(url) {
+        if (typeof window.URL === 'function') return new window.URL(url);
+        var a = document.createElement('a');
+        a.href = url;
+        return a;
+    }
+
+    function gstHash(url) {
+        if (typeof url !== 'string' || url.indexOf(sourceOrigin + '/gst/') !== 0) return null;
+        try {
+            var parsed = parse(url);
+            var match = GST.exec(parsed.pathname);
+            return parsed.protocol + '//' + parsed.host === sourceOrigin && !parsed.hash && match ? match[1].toLowerCase() : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function isTorrServeMedia(url) {
+        return isTorrServeStream(url) || !!gstHash(url);
+    }
+
     function validTicket(reply) {
         // The gateway enforces expiry using its own clock.
         return reply && typeof reply.url === 'string' && reply.url.indexOf(playbackPrefix) === 0 &&
-            /^(?:media|play)\/[a-f0-9]{64}$/.test(reply.url.slice(playbackPrefix.length)) &&
+            /^(?:(?:media|play)\/[a-f0-9]{64}|gst\/[a-f0-9]{64}\/master\.m3u8\?[a-z0-9=&]+)$/.test(reply.url.slice(playbackPrefix.length)) &&
             typeof reply.expiresAt === 'number' && isFinite(reply.expiresAt) &&
             reply.expiresAt === Math.floor(reply.expiresAt) && reply.expiresAt > 0;
     }
@@ -38,6 +64,26 @@
         window.datalabTorrServePlayerInstalled = true;
 
         var pending = null, active = null, replaying = null;
+
+        // Lampa re-opens a gst stream itself (audio track switch, playback info) through
+        // Torserver.toPlayUrl(original URL). Point those at the active gateway session.
+        function gstSession(url) {
+            var job = active;
+            if (!job || !job.gstBase || gstHash(url) !== job.gstHash) return url;
+            var query = url.indexOf('?') >= 0 ? url.slice(url.indexOf('?')) : '';
+            return job.gstBase + 'master.m3u8' + query;
+        }
+        try {
+            if (app.Torserver && typeof app.Torserver.toPlayUrl === 'function' && !app.Torserver.toPlayUrl.datalabGst) {
+                var stockToPlayUrl = app.Torserver.toPlayUrl;
+                var wrapped = function (url) {
+                    var result = stockToPlayUrl.apply(this, arguments);
+                    try { return gstSession(result); } catch (e) { return result; }
+                };
+                wrapped.datalabGst = true;
+                app.Torserver.toPlayUrl = wrapped;
+            }
+        } catch (e) {}
         var subtitleTimer = null, subtitleGeneration = 0;
 
         function cancelSubtitles() {
@@ -180,6 +226,8 @@
                 data.quality = job.variants;
             }
             data.url = job.tickets[job.urls[0]];
+            job.gstHash = gstHash(job.urls[0]);
+            if (job.gstHash) job.gstBase = data.url.slice(0, data.url.indexOf('master.m3u8'));
             if (job.external) {
                 job.playlist = data.playlist;
                 job.playlistUrls = job.playlist.map(function (item) { return item && item.url; });
@@ -258,7 +306,7 @@
             }
             cancel();
             release();
-            if (!data || !isTorrServeStream(data.url) || typeof event.abort !== 'function') return;
+            if (!data || !isTorrServeMedia(data.url) || typeof event.abort !== 'function') return;
             // Lampa stores a single login for its selected TorrServer. A URL
             // supplied by another plugin must never borrow an unrelated login.
             if (!app.Torserver || typeof app.Torserver.url !== 'function' ||
@@ -270,7 +318,7 @@
                 Object.keys(job.quality).forEach(function (key) {
                     var item = job.quality[key];
                     var url = typeof item === 'string' ? item : item && item.url;
-                    if (isTorrServeStream(url) && job.urls.indexOf(url) === -1) job.urls.push(url);
+                    if (isTorrServeMedia(url) && job.urls.indexOf(url) === -1) job.urls.push(url);
                 });
             }
             // The Android app starts an external player at the playlist item whose
@@ -282,7 +330,7 @@
                 for (var q = 0; q < items.length && job.urls.length < MAX_SIGNED; q++) {
                     var entry = items[(start + q) % items.length];
                     var link = entry && entry.url;
-                    if (isTorrServeStream(link) && job.urls.indexOf(link) === -1) job.urls.push(link);
+                    if (isTorrServeMedia(link) && job.urls.indexOf(link) === -1) job.urls.push(link);
                 }
             }
             pending = job;

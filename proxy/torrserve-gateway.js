@@ -44,6 +44,39 @@ function canonicalStream(raw, source) {
   } catch { return null; }
 }
 
+// TorrServer -gst builds transcode to HLS under /gst/<hash>/. A ticket covers that
+// one torrent's HLS directory; playlists are rewritten to stay on the gateway.
+const GST_QUERY = /^(?:index|audio|seconds)$/;
+const GST_REVERIFY_MS = 30000;
+const GST_PLAYLIST_LIMIT = 1024 * 1024;
+
+function gstQuery(params, requireIndex) {
+  const out = [];
+  for (const key of params.keys()) {
+    if (!GST_QUERY.test(key) || params.getAll(key).length !== 1) return null;
+    if (!/^[0-9]{1,7}$/.test(params.get(key))) return null;
+  }
+  if (requireIndex && !params.has('index')) return null;
+  for (const key of ['index','audio','seconds']) if (params.has(key)) out.push(key + '=' + Number(params.get(key)));
+  return out.join('&');
+}
+
+function canonicalGst(raw, source) {
+  if (typeof raw !== 'string' || raw.length > 8192) return null;
+  try {
+    const url = new URL(raw);
+    const match = /^\/gst\/([a-f0-9]{40})\/master\.m3u8$/i.exec(url.pathname);
+    if (url.origin !== source || url.username || url.password || url.hash || !match) return null;
+    const query = gstQuery(url.searchParams, true);
+    return query === null ? null : {hash:match[1].toLowerCase(), query};
+  } catch { return null; }
+}
+
+// Paths TorrServer serves inside a gst session (handlers.go SetupRoute).
+function gstResource(rest) {
+  return /^(?:master\.m3u8|video\.m3u8|init\.mp4|seg\/[0-9]{1,7}\.m4s|subs\/[0-9]{1,4}\.m3u8|subs\/[0-9]{1,4}\/[0-9]{1,7}\.vtt)$/.test(rest);
+}
+
 function basic(header) {
   return typeof header === 'string' && header.length <= 2048 && /^Basic [A-Za-z0-9+/]+={0,2}$/.test(header);
 }
@@ -111,8 +144,8 @@ function traceTicket(res) {
   return trace;
 }
 
-function stream(config, ticket, req, res) {
-  const url = new URL(ticket.path, config.upstream);
+function stream(config, ticket, req, res, path = ticket.path) {
+  const url = new URL(path, config.upstream);
   const headers = {Authorization:ticket.authorization, 'Accept-Encoding':'identity'};
   for (const name of ['range','if-range']) if (req.headers[name]) headers[name] = req.headers[name];
   let upstreamResponse;
@@ -128,6 +161,8 @@ function stream(config, ticket, req, res) {
   const report = fallback => {
     if (reported) return;
     reported = true;
+    // HLS segments arrive every few seconds; one line each would flood the proxy log.
+    if (path !== ticket.path) return;
     // One private, bounded record per stream. Never log URLs, tickets, credentials or client addresses.
     console.info(JSON.stringify({
       event:'torrserve_stream', requestId, method:req.method, range:safeRange,
@@ -174,6 +209,34 @@ function stream(config, ticket, req, res) {
     mark('upstream_error',error);
     if (res.headersSent) res.destroy(); else sendError(res,502,'upstream_unavailable');
   });
+  upstream.end();
+}
+
+// Small HLS playlists are buffered so their /gst/<hash>/ links can point at the ticket.
+function playlist(config, ticket, token, path, req, res) {
+  const url = new URL(path, config.upstream);
+  const upstream = transport(url).request(url, {method:'GET', headers:{Authorization:ticket.authorization, 'Accept-Encoding':'identity'}}, response => {
+    if (response.statusCode !== 200) {
+      res.status(response.statusCode >= 400 && response.statusCode < 600 ? response.statusCode : 502);
+      response.resume(); return res.end();
+    }
+    const chunks = []; let size = 0;
+    response.on('data', chunk => {
+      size += chunk.length;
+      if (size > GST_PLAYLIST_LIMIT) { response.destroy(); sendError(res,502,'playlist_too_large'); } else chunks.push(chunk);
+    });
+    response.on('error', () => sendError(res,502,'upstream_unavailable'));
+    response.on('end', () => {
+      if (res.headersSent || res.destroyed) return;
+      const body = Buffer.concat(chunks).toString('utf8').split('/gst/' + ticket.hash + '/').join(PREFIX + '/gst/' + token + '/');
+      res.status(200).type(response.headers['content-type'] || 'application/vnd.apple.mpegurl');
+      res.end(req.method === 'HEAD' ? undefined : body);
+    });
+  });
+  const cancel = () => upstream.destroy();
+  res.once('close', cancel);
+  upstream.setTimeout(120000, () => upstream.destroy(new Error('upstream timeout')));
+  upstream.on('error', () => sendError(res,502,'upstream_unavailable'));
   upstream.end();
 }
 
@@ -238,7 +301,8 @@ export function createTorrserveGateway(env) {
           let body;
           try { body = JSON.parse(req.body.toString('utf8')); } catch { return sendError(res,400,'invalid_request'); }
           const path = canonicalStream(body?.url,config.source);
-          if (!path) return sendError(res,400,'invalid_stream');
+          const gst = path ? null : canonicalGst(body?.url,config.source);
+          if (!path && !gst) return sendError(res,400,'invalid_stream');
           const trace = traceTicket(res);
           const authStarted = performance.now();
           const {status, outcome} = await verifyAuth(req.headers.authorization, req, res);
@@ -255,6 +319,11 @@ export function createTorrserveGateway(env) {
           }
           const token = randomBytes(32).toString('hex');
           const expires = Date.now() + config.ttl * 1000;
+          if (gst) {
+            tickets.set(token,{gst:true,hash:gst.hash,authorization:req.headers.authorization,expires,verifiedAt:Date.now()});
+            trace.outcome = 'issued';
+            return res.json({url:config.publicOrigin + PREFIX + '/gst/' + token + '/master.m3u8?' + gst.query,expiresAt:Math.ceil(expires/1000)});
+          }
           tickets.set(token,{path,authorization:req.headers.authorization,expires});
           trace.outcome = 'issued';
           // Keep cached addons compatible; updated clients avoid Lampa's
@@ -267,7 +336,7 @@ export function createTorrserveGateway(env) {
           const match = /^\/(?:play|media)\/([a-f0-9]{64})$/.exec(url.pathname);
           const token = match && !url.search ? match[1] : '';
           const ticket = tickets.get(token);
-          if (!ticket) return sendError(res,401,'invalid_or_expired_ticket');
+          if (!ticket || ticket.gst) return sendError(res,401,'invalid_or_expired_ticket');
           const {status} = await verifyAuth(ticket.authorization, req, res);
           if (status !== 200) {
             if (status === 401) tickets.delete(token);
@@ -276,6 +345,29 @@ export function createTorrserveGateway(env) {
           if (ticket.expires <= Date.now()) { tickets.delete(token); return sendError(res,401,'invalid_or_expired_ticket'); }
           if (!res.destroyed) stream(config,ticket,req,res);
           return;
+        }
+        if (url.pathname.startsWith('/gst/')) {
+          if (!['GET','HEAD'].includes(req.method)) return sendError(res,405,'method_not_allowed');
+          const match = /^\/gst\/([a-f0-9]{64})\/(.+)$/.exec(url.pathname);
+          const ticket = match && tickets.get(match[1]);
+          if (!ticket || !ticket.gst) return sendError(res,401,'invalid_or_expired_ticket');
+          const token = match[1], rest = match[2];
+          const query = gstQuery(url.searchParams, false);
+          if (!gstResource(rest) || query === null) return sendError(res,404,'not_found');
+          // HLS fetches a segment every few seconds: re-check the password at most every 30s.
+          if (Date.now() - ticket.verifiedAt > GST_REVERIFY_MS) {
+            const {status} = await verifyAuth(ticket.authorization, req, res);
+            if (status !== 200) {
+              if (status === 401) tickets.delete(token);
+              return sendError(res,status,authError(status,'invalid_or_expired_ticket'));
+            }
+            ticket.verifiedAt = Date.now();
+          }
+          if (ticket.expires <= Date.now()) { tickets.delete(token); return sendError(res,401,'invalid_or_expired_ticket'); }
+          if (res.destroyed) return;
+          const path = '/gst/' + ticket.hash + '/' + rest + (query ? '?' + query : '');
+          if (rest.endsWith('.m3u8')) return playlist(config,ticket,token,path,req,res);
+          return stream(config,ticket,req,res,path);
         }
         return sendError(res,404,'not_found');
       } catch { return sendError(res,500,'gateway_error'); }

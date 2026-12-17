@@ -55,6 +55,10 @@ The addon requests tickets with `playback: "media"`, producing `/torrserve/media
 
 Run one proxy replica: tickets and their credentials are held in process memory, with at most 1,024 active tickets. A restart clears them; reopen playback in Lampa to obtain a new ticket. Multiple replicas do not share tickets.
 
-The gateway streams the original bytes with HTTP Range support for seeking. It does not transcode; the television must support the file's codecs. Only direct TorrServe `/stream` playback is supported, not GST/HLS manifests or separate subtitle/audio URLs.
+The gateway streams the original bytes with HTTP Range support for seeking. It does not transcode itself; for direct `/stream` playback the television must support the file's codecs.
+
+### Transcoding (GStreamer HLS)
+
+When TorrServe runs a `-gst` build (see [`../torrserver`](../torrserver/Dockerfile)) and "Транскодирование" is enabled in Lampa's TorrServer settings, Lampa plays `/gst/<hash>/master.m3u8?index=N&audio=M`: HLS with the audio converted to AAC, for players without AC3/E-AC3/DTS (the Android TV WebView). The addon requests a ticket for that URL and gets `/torrserve/gst/<ticket>/master.m3u8?...`. The ticket covers only that torrent's HLS files (`master.m3u8`, `video.m3u8`, `init.mp4`, `seg/N.m4s`, `subs/...`); playlists are rewritten so their links point at the ticket. Audio track switches reuse the same ticket. Credentials are re-checked at most every 30 seconds per ticket, and segments are not logged individually. The setting is off by default in Lampa, so televisions that do not enable it keep direct playback.
 
 To roll back, remove the three gateway variables and redeploy the proxy. This also removes the addon from newly served plugin scripts. Fully reload Lampa to unload the previously loaded addon; the original TorrServe Basic Auth remains in place.
