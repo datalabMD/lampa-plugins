@@ -4,6 +4,8 @@
     var sourceOrigin = __TORRSERVE_SOURCE_ORIGIN_JSON__;
     var ticketEndpoint = __TORRSERVE_TICKET_ENDPOINT_JSON__;
     var playbackPrefix = ticketEndpoint.slice(0, ticketEndpoint.lastIndexOf('/') + 1);
+    // Tickets requested at most per launch (current file, qualities, playlist).
+    var MAX_SIGNED = 30;
 
     function isTorrServeStream(url) {
         if (typeof url !== 'string' || url.indexOf(sourceOrigin + '/stream/') !== 0) return false;
@@ -128,6 +130,21 @@
             job.urls.forEach(function (url) {
                 if (job.data.url === job.tickets[url]) job.data.url = url;
             });
+            if (job.playlist) {
+                job.playlist.forEach(function (item, i) {
+                    if (item && job.tickets[job.playlistUrls[i]] === item.url) item.url = job.playlistUrls[i];
+                });
+            }
+        }
+
+        function externalAndroid(data) {
+            try {
+                if (!app.Platform || typeof app.Platform.is !== 'function' || !app.Platform.is('android')) return false;
+                var need = data.torrent_hash ? 'player_torrent' : 'player';
+                return data.launch_player === 'android' || (!data.launch_player && app.Storage.field(need) === 'android');
+            } catch (e) {
+                return false;
+            }
         }
 
         function release() {
@@ -163,6 +180,13 @@
                 data.quality = job.variants;
             }
             data.url = job.tickets[job.urls[0]];
+            if (job.external) {
+                job.playlist = data.playlist;
+                job.playlistUrls = job.playlist.map(function (item) { return item && item.url; });
+                job.playlist.forEach(function (item) {
+                    if (item && job.tickets[item.url]) item.url = job.tickets[item.url];
+                });
+            }
             pending = null;
             app.Loading.stop();
             active = job;
@@ -249,6 +273,18 @@
                     if (isTorrServeStream(url) && job.urls.indexOf(url) === -1) job.urls.push(url);
                 });
             }
+            // The Android app starts an external player at the playlist item whose
+            // URL equals data.url, falling back to the first raw (unauthorized) item.
+            job.external = externalAndroid(data) && Array.isArray(data.playlist);
+            if (job.external) {
+                var items = data.playlist, start = 0;
+                for (var p = 0; p < items.length; p++) if (items[p] && items[p].url === data.url) { start = p; break; }
+                for (var q = 0; q < items.length && job.urls.length < MAX_SIGNED; q++) {
+                    var entry = items[(start + q) % items.length];
+                    var link = entry && entry.url;
+                    if (isTorrServeStream(link) && job.urls.indexOf(link) === -1) job.urls.push(link);
+                }
+            }
             pending = job;
             app.Loading.start(function () { if (pending === job) cancel(); }, 'TorrServe: открываем видео');
             try {
@@ -264,6 +300,11 @@
 
         app.Player.listener.follow('ready', function (data) {
             if (active && active.data === data) restoreUrl(active);
+        });
+        // The Android bridge serialized the signed URLs synchronously; give Lampa
+        // back its original playlist for timelines and the next launch.
+        app.Player.listener.follow('external', function (data) {
+            if (active && active.data === data) release();
         });
         function close() { cancel(); release(); }
         app.Player.listener.follow('close', close);

@@ -27,6 +27,12 @@ function tv(options = {}) {
             let stopped = false;
             emit('create', {data, abort() { stopped = true; }});
             if (stopped) return;
+            if (options.android && options.torrentPlayer === 'android' && data.torrent_hash) {
+                // Android bridge: AndroidJS.openPlayer(url, JSON.stringify(data)), then 'external'.
+                plays.push({data, url: data.url, external: JSON.parse(JSON.stringify(data))});
+                emit('external', data);
+                return;
+            }
             // Lampa chooses the default quality before sending 'start' and setting video.src.
             if (data.quality && Object.keys(data.quality).length > 1 && data.quality['1080p']) {
                 data.url = data.quality['1080p'].url || data.quality['1080p'];
@@ -39,8 +45,12 @@ function tv(options = {}) {
     const Lampa = {
         Player: player,
         Torserver: {url() { return options.server || source; }},
+        Platform: {is(name) { return name === 'android' && !!options.android; }},
         Storage: {
-            field(k) { return k === 'torrserver_auth' && options.auth !== false; },
+            field(k) {
+                if (k === 'player_torrent') return options.torrentPlayer || 'inner';
+                return k === 'torrserver_auth' && options.auth !== false;
+            },
             get(k) { reads.push(k); return k === 'torrserver_login' ? 'lampa' : 123; },
             value(k) { reads.push(k); return k === 'torrserver_password' ? '000123' : ''; }
         },
@@ -324,4 +334,42 @@ test('a transport setup exception in the delayed retry ends the loading state', 
     assert.equal(t.back, null);
     assert.equal(t.plays.length, 0);
     assert.equal(t.timers.length, 1);
+});
+
+test('Android external player gets signed playlist items and Lampa keeps the original playlist', () => {
+    const t = tv({android: true, torrentPlayer: 'android'});
+    const third = original.replace('index=1', 'index=3');
+    const playlist = [{url: original, title: 'e1'}, {url: second, title: 'e2'}, {url: third, title: 'e3'}];
+    const data = {url: second, torrent_hash: 'a'.repeat(40), playlist};
+    t.play(data);
+    assert.deepEqual(t.calls.map(c => c.body && c.body.url), [second]);
+    const tickets = ['b', 'c', 'd'].map(ch => mediaGateway + ch.repeat(64));
+    t.calls[0].reply(tickets[0]);
+    t.calls[1].reply(tickets[1]);
+    t.calls[2].reply(tickets[2]);
+    assert.deepEqual(t.calls.map(c => c.body.url), [second, third, original], 'current item first, then the rest');
+    const sent = t.plays[0].external;
+    assert.equal(sent.url, tickets[0]);
+    assert.deepEqual(sent.playlist.map(i => i.url), [tickets[2], tickets[0], tickets[1]]);
+    assert.equal(sent.playlist.findIndex(i => i.url === sent.url), 1, 'the app starts at the clicked episode');
+    assert.deepEqual(playlist.map(i => i.url), [original, second, third], 'restored after hand-over');
+    assert.equal(data.url, second);
+});
+
+test('inner player on Android keeps playlist URLs untouched', () => {
+    const t = tv({android: true, torrentPlayer: 'inner'});
+    const playlist = [{url: original}, {url: second}];
+    t.play({url: original, torrent_hash: 'a'.repeat(40), playlist});
+    assert.equal(t.calls.length, 1);
+    t.calls[0].reply();
+    assert.deepEqual(playlist.map(i => i.url), [original, second]);
+});
+
+test('long external playlists are capped', () => {
+    const t = tv({android: true, torrentPlayer: 'android'});
+    const playlist = Array.from({length: 80}, (_, i) => ({url: original.replace('index=1', 'index=' + (i + 1))}));
+    t.play({url: original, torrent_hash: 'a'.repeat(40), playlist});
+    for (let i = 0; i < 40 && t.calls[i]; i++) t.calls[i].reply(mediaGateway + String(i % 10).repeat(64));
+    assert.equal(t.calls.length, 30);
+    assert.equal(t.plays.length, 1);
 });
