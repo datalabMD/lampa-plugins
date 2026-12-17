@@ -28,7 +28,10 @@ function tv(options = {}) {
             emit('create', {data, abort() { stopped = true; }});
             if (stopped) return;
             if (options.android && options.torrentPlayer === 'android' && data.torrent_hash) {
-                // Android bridge: AndroidJS.openPlayer(url, JSON.stringify(data)), then 'external'.
+                // Lampa: data.url and playlist items go through Torserver.toPlayUrl, then
+                // AndroidJS.openPlayer(url, JSON.stringify(data)) and 'external'.
+                data.url = Lampa.Torserver.toPlayUrl(data.url);
+                if (Array.isArray(data.playlist)) data.playlist.forEach(a => { a.url = Lampa.Torserver.toPlayUrl(a.url); });
                 plays.push({data, url: data.url, external: JSON.parse(JSON.stringify(data))});
                 emit('external', data);
                 return;
@@ -37,8 +40,10 @@ function tv(options = {}) {
             if (data.quality && Object.keys(data.quality).length > 1 && data.quality['1080p']) {
                 data.url = data.quality['1080p'].url || data.quality['1080p'];
             }
+            // Preroll ads are skipped only when data.url points at TorrServer.
+            const preroll = typeof data.url === 'string' && data.url.indexOf(options.server || source) === 0;
             emit('start', data);
-            plays.push({data, url: data.url, quality: data.quality});
+            plays.push({data, url: Lampa.Torserver.toPlayUrl(data.url), quality: data.quality, dataUrl: data.url, torrentForAds: preroll});
             emit('ready', data);
         }
     };
@@ -103,6 +108,8 @@ test('native playback waits for authorization and replays the same item with cal
     assert.deepEqual(req.body, {url: original, playback: 'media'});
     req.reply();
     assert.equal(t.plays[0].url, signed);
+    assert.equal(t.plays[0].dataUrl, original, 'Lampa sees the TorrServer URL');
+    assert.equal(t.plays[0].torrentForAds, true, 'no preroll ad before a torrent');
     assert.equal(t.plays[0].data, data);
     assert.equal(data.viewed, viewed);
     assert.equal(data.timeline, timeline);
@@ -204,9 +211,11 @@ test('quality selection uses its own ticket, preserves quality metadata and leav
     assert.equal(t.plays.length,0);
     (high || t.calls.find(c => c.body.url === second)).reply(otherSigned);
     assert.equal(t.plays[0].url,otherSigned);
+    assert.equal(t.plays[0].quality,variants,'Lampa keeps its own quality map');
     assert.equal(t.plays[0].quality['1080p'].label,'HD');
-    assert.equal(t.plays[0].quality['720p'],signed);
-    assert.equal(t.plays[0].quality['360p'],variants['360p']);
+    // Switching quality: PlayerVideo.url(Torserver.toPlayUrl(e.url))
+    assert.equal(t.Lampa.Torserver.toPlayUrl(original),signed);
+    assert.equal(t.Lampa.Torserver.toPlayUrl(variants['360p']),variants['360p']);
     assert.equal(t.calls.length,2);
     t.emit('destroy',{});
     assert.equal(data.quality,variants);

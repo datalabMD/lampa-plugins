@@ -83,14 +83,15 @@ function tv(options = {}) {
             playerEvents.emit('create', {data, abort() { aborted = true; }});
             if (aborted) return;
             video = nativeVideo();
-            video.src = video.currentSrc = data.url;
+            // Lampa: PlayerVideo.url(Torserver.toPlayUrl(data.url))
+            video.src = video.currentSrc = Lampa.Torserver.toPlayUrl(data.url);
             playerEvents.emit('ready', data);
         }
     };
     const Lampa = {
         Player: player, PlayerPanel: {listener: panelEvents},
         PlayerVideo: {listener: videoEvents, video: () => video},
-        Torserver: {url: () => source},
+        Torserver: {url: () => source, toPlayUrl: url => url},
         Storage: {field: () => true, get: () => 'viewer', value: () => 'test-password'},
         Loading: {start(fn) { loadingBack = fn; }, stop() {}}, Noty: {show() {}}
     };

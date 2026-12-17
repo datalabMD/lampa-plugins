@@ -65,11 +65,15 @@
 
         var pending = null, active = null, replaying = null;
 
-        // Lampa re-opens a gst stream itself (audio track switch, playback info) through
-        // Torserver.toPlayUrl(original URL). Point those at the active gateway session.
+        // Lampa hands every media URL to a player through Torserver.toPlayUrl: the
+        // built-in video, quality switches, external players and the gst audio switch.
+        // Signing there keeps data.url the original TorrServer URL for Lampa itself
+        // (its preroll ads skip torrents only when the URL points at TorrServer).
         function gstSession(url) {
             var job = active;
-            if (!job || !job.gstBase || gstHash(url) !== job.gstHash) return url;
+            if (!job) return url;
+            if (job.tickets[url]) return job.tickets[url];
+            if (!job.gstBase || gstHash(url) !== job.gstHash) return url;
             var query = url.indexOf('?') >= 0 ? url.slice(url.indexOf('?')) : '';
             return job.gstBase + 'master.m3u8' + query;
         }
@@ -78,7 +82,10 @@
                 var stockToPlayUrl = app.Torserver.toPlayUrl;
                 var wrapped = function (url) {
                     var result = stockToPlayUrl.apply(this, arguments);
-                    try { return gstSession(result); } catch (e) { return result; }
+                    try {
+                        var signed = gstSession(url);
+                        return signed !== url ? signed : gstSession(result);
+                    } catch (e) { return result; }
                 };
                 wrapped.datalabGst = true;
                 app.Torserver.toPlayUrl = wrapped;
@@ -170,8 +177,8 @@
             app.Loading.stop();
         }
 
-        // The stock player compares playlist items by their original URL. Restore it
-        // once video.src is set. Keep signed quality choices until playback ends.
+        // The stock player compares playlist items by their original URL. Restore any
+        // URL that an external-player branch replaced with a ticket.
         function restoreUrl(job) {
             job.urls.forEach(function (url) {
                 if (job.data.url === job.tickets[url]) job.data.url = url;
@@ -197,7 +204,6 @@
             cancelSubtitles();
             if (!active) return;
             restoreUrl(active);
-            if (active.variants && active.data.quality === active.variants) active.data.quality = active.quality;
             active = null;
         }
 
@@ -209,31 +215,14 @@
 
         function replay(job) {
             var data = job.data;
-            if (job.quality) {
-                // Player.play can replace data.url from the quality selector before
-                // setting video.src. Preserve its metadata and sign each direct file.
-                job.variants = {};
-                Object.keys(job.quality).forEach(function (key) {
-                    var item = job.quality[key];
-                    var signed = job.tickets[typeof item === 'string' ? item : item && item.url];
-                    if (signed && typeof item === 'object') {
-                        var copy = {};
-                        Object.keys(item).forEach(function (name) { copy[name] = item[name]; });
-                        copy.url = signed;
-                        job.variants[key] = copy;
-                    } else job.variants[key] = signed || item;
-                });
-                data.quality = job.variants;
-            }
-            data.url = job.tickets[job.urls[0]];
+            var first = job.tickets[job.urls[0]];
             job.gstHash = gstHash(job.urls[0]);
-            if (job.gstHash) job.gstBase = data.url.slice(0, data.url.indexOf('master.m3u8'));
+            if (job.gstHash) job.gstBase = first.slice(0, first.indexOf('master.m3u8'));
+            // The Android branch rewrites data.url and playlist items in place through
+            // toPlayUrl; remember the originals to give them back after the hand-over.
             if (job.external) {
                 job.playlist = data.playlist;
                 job.playlistUrls = job.playlist.map(function (item) { return item && item.url; });
-                job.playlist.forEach(function (item) {
-                    if (item && job.tickets[item.url]) item.url = job.tickets[item.url];
-                });
             }
             pending = null;
             app.Loading.stop();
@@ -310,6 +299,7 @@
             // Lampa stores a single login for its selected TorrServer. A URL
             // supplied by another plugin must never borrow an unrelated login.
             if (!app.Torserver || typeof app.Torserver.url !== 'function' ||
+                typeof app.Torserver.toPlayUrl !== 'function' || !app.Torserver.toPlayUrl.datalabGst ||
                 String(app.Torserver.url()).replace(/\/+$/, '') !== sourceOrigin ||
                 !app.Storage.field('torrserver_auth')) return;
             event.abort();
