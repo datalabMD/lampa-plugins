@@ -20,6 +20,21 @@ In Lampa → Settings → HDREZKA set:
 
 The proxy stores the Rezka session in memory, keyed by client IP + User-Agent. Restarting the container clears sessions, so log in again after a restart.
 
+## Remote TV logs (optional)
+
+Lets the developer read Lampa errors and player events from a TV without its on-screen console. Disabled unless `TV_LOG_KEY` is set:
+
+| Variable | Purpose |
+| --- | --- |
+| `TV_LOG_KEY` | Secret of at least 16 characters, required to read logs. |
+| `TV_LOG_ORIGIN` | Public HTTPS origin of this proxy. Defaults to `TORRSERVE_GATEWAY_ORIGIN`. |
+
+On the TV: Settings → HDREZKA → **Отладочные логи**. Logging switches itself off after 30 minutes. Only warnings, errors, player events and plugin messages are sent, at most 50 entries every 10 seconds, with TorrServe tickets and credentials removed on the TV.
+
+The proxy keeps logs in memory only: at most 500 entries and 256 KB, at most 64 tracked devices, 16 KB per request and one request per device every 5 seconds (otherwise `429`). A restart clears them.
+
+Read with `GET /debug/tv-log?key=<TV_LOG_KEY>`; add `&since=<seq>` for new entries, `&device=<id>` to filter, `&clear=1` to empty the buffer. Without a valid key the endpoint returns `404`.
+
 ## Protected TorrServe playback on VIDAA
 
 The optional playback gateway lets Lampa's built-in player open password-protected TorrServe files without putting the password in a video URL. Keep Basic Auth enabled on TorrServe and enter its existing login and password in Lampa.
